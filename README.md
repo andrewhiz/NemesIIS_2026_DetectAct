@@ -9,6 +9,16 @@ remote code execution flaw in the **.NET Framework ASP.NET runtime compilation p
 
 > Not affiliated with Microsoft. Test on a non-production server first. Use at your own risk (see LICENSE).
 
+## Tested on
+
+- ✅ **Windows Server 2022**
+- ✅ **Windows Server 2025**
+- ❌ **Not tested on Windows 11** (or Windows 10). The logic supports them, but they haven't been tested.
+
+Each machine may come back with its own status and dependencies. The .NET Framework version, whether 3.5
+is enabled, which updates are installed, pending reboots and free disk space all change the result and
+which KB(s) are needed. Run the detection on every server rather than assuming one result applies to all.
+
 ## What's affected
 
 | Affected | Not affected |
@@ -65,7 +75,9 @@ Authenticode signature** or it is discarded. Copy the whole folder to your serve
    - the required **KB is installed** (`Get-HotFix` + CBS package store).
 4. **Pending restart**: the KB is installed but the old `System.Web.dll` is still on disk and a reboot is pending.
    Running `w3wp.exe` workers keep the vulnerable code loaded until the restart.
-5. **Exposure**: IIS installed + ASP.NET IIS feature (`InetStp\Components`) or managed app pools in
+5. **Disk space**: warns if the system drive has less than 3 GB free (`-MinFreeSpaceGB`), because the update
+   install may fail.
+6. **Exposure**: IIS installed + ASP.NET IIS feature (`InetStp\Components`) or managed app pools in
    `applicationHost.config`.
 
 ### Statuses and exit codes
@@ -135,8 +147,11 @@ Patches\                   (git-ignored) offline .msu packages + hashes.json
 
 ## Known limitations
 
-- Tested logic with unit tests and live detection on Windows 11. **Run the remediation on a lab
+- Tested on Windows Server 2022 and 2025 only (see [Tested on](#tested-on)). **Run the remediation on a lab
   server before production.**
+- **Disk space:** installs can fail when the system drive is low on space. The script warns when `%SystemDrive%`
+  has **less than 3 GB free** (change it with `-MinFreeSpaceGB`) and reports disk-full install errors (0x80070070).
+  Free up space first, e.g. `Dism /Online /Cleanup-Image /StartComponentCleanup` or Disk Cleanup.
 - `System.Web.dll` version is used as the file-level indicator. If a later Microsoft revision ships the fix in a
   different binary, the KB check still catches it.
 - Windows Server 2012/R2 (including ESU customers): no update is listed in MSRC at the time of writing.

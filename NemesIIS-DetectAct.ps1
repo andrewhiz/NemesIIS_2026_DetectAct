@@ -75,6 +75,7 @@ param(
     [string]$ManifestPath,
     [string]$OutputPath = (Join-Path $env:ProgramData 'NemesIIS'),
     [switch]$SkipSignatureCheck,
+    [double]$MinFreeSpaceGB = 3,
     [switch]$Quiet
 )
 
@@ -358,6 +359,14 @@ function Get-InstalledKBs {
     return , @($kbs)
 }
 
+function Get-SystemDriveFreeGB {
+    try {
+        $d = New-Object System.IO.DriveInfo ($env:SystemDrive.TrimEnd('\') + '\')
+        return [math]::Round($d.AvailableFreeSpace / 1GB, 2)
+    }
+    catch { return $null }
+}
+
 function Test-RebootPending {
     $reasons = @()
     if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $reasons += 'CBS' }
@@ -425,6 +434,7 @@ function Install-PatchFile {
             $msg = $_.Exception.Message; $hr = $_.Exception.HResult
             if ($msg -match '0x800f081e' -or $hr -eq -2146498530) { return 'NotApplicable' }
             if ($msg -match '0x800f0922|0x80070bc2' ) { return 'RebootRequired' }
+            if ($msg -match '0x80070070' -or $hr -eq -2147024784) { Write-Log "Install failed: not enough disk space on $env:SystemDrive (0x80070070). Free up space and re-run." 'ERROR'; return 'Failed' }
             Write-Log "DISM failed ($msg) - falling back to wusa.exe" 'WARN'
         }
     }
@@ -436,6 +446,7 @@ function Install-PatchFile {
         3010       { 'RebootRequired' }
         2359302    { 'AlreadyInstalled' }   # 0x240006 WU_S_ALREADY_INSTALLED
         -2145124329 { 'NotApplicable' }     # 0x80240017 WU_E_NOT_APPLICABLE
+        -2147024784 { Write-Log "wusa: not enough disk space on $env:SystemDrive (0x80070070). Free up space and re-run." 'ERROR'; 'Failed' }
         default    { Write-Log "wusa exit code $($p.ExitCode)" 'ERROR'; 'Failed' }
     }
 }
@@ -574,6 +585,12 @@ function Invoke-NemesIISCheck {
     Write-Log (".NET Framework 3.5: {0}; System.Web.dll {1}" -f $(if ($fx.Has35) { 'installed' } else { 'not installed' }), $fx.SystemWeb2Version)
     Write-Log ("IIS: {0} (W3SVC {1}); ASP.NET 4.x feature: {2}; ASP.NET 3.5 feature: {3}; managed app pools: {4}; sites: {5}" -f $(if ($iis.Installed) { $iis.Version } else { 'not installed' }), $iis.W3SVCStatus, $iis.AspNet45Feature, $iis.AspNet35Feature, @($iis.ManagedAppPools).Count, $iis.SiteCount)
     if ($reboot.Count) { Write-Log "Reboot pending: $($reboot -join ', ')" 'WARN' }
+    $freeGB = Get-SystemDriveFreeGB
+    $lowDisk = ($null -ne $freeGB) -and ($freeGB -lt $MinFreeSpaceGB)
+    if ($lowDisk) {
+        Write-Log ("Low disk space: {0} has {1} GB free (< {2} GB). .NET updates can fail to install - free up space (e.g. Disk Cleanup, 'Dism /Online /Cleanup-Image /StartComponentCleanup') before patching." -f $env:SystemDrive, $freeGB, $MinFreeSpaceGB) 'WARN'
+    }
+    elseif ($null -ne $freeGB) { Write-Log ("System drive {0} free space: {1} GB" -f $env:SystemDrive, $freeGB) }
 
     $resolve = {
         param($fxInfo, $kbList, $rebootList)
@@ -594,6 +611,7 @@ function Invoke-NemesIISCheck {
     $remediation = @()
     if ($Remediate -and $status -eq 'VULNERABLE') {
         if (-not $isAdmin) { throw '-Remediate requires an elevated (Administrator) session.' }
+        if ($lowDisk) { Write-Log "Attempting install despite low disk space - if it fails with a disk/space error, free up space on $env:SystemDrive and re-run." 'WARN' }
         $remediation = @(Invoke-Remediation -Requirements $reqs)
         if (-not $WhatIfPreference) {
             $fx = Get-NetFxInfo; $kbs = Get-InstalledKBs; $reboot = Test-RebootPending
@@ -627,6 +645,8 @@ function Invoke-NemesIISCheck {
         IISExposed      = $iis.Exposed
         RequiredKBs     = (@($reqs | Where-Object { $_.KB } | ForEach-Object { $_.KB } | Sort-Object -Unique) -join ';')
         RebootPending   = [bool]$reboot.Count
+        SystemDriveFreeGB = $freeGB
+        LowDiskSpace    = $lowDisk
         IOCCount        = @($ioc).Count
         Requirements    = $reqs
         Remediation     = $remediation
@@ -652,7 +672,7 @@ function Save-Result {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $base = Join-Path $OutputPath ("{0}_{1}" -f $env:COMPUTERNAME, $stamp)
         $Result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$base.json" -Encoding UTF8
-        $Result | Select-Object ComputerName, Cve, Status, Exposure, OsKey, OsBuild, NetFx4, NetFx35, SystemWeb4, SystemWeb2, IISVersion, RequiredKBs, RebootPending, IOCCount, TimestampUtc |
+        $Result | Select-Object ComputerName, Cve, Status, Exposure, OsKey, OsBuild, NetFx4, NetFx35, SystemWeb4, SystemWeb2, IISVersion, RequiredKBs, RebootPending, SystemDriveFreeGB, LowDiskSpace, IOCCount, TimestampUtc |
             Export-Csv -LiteralPath "$base.csv" -NoTypeInformation -Encoding UTF8
         $script:LogLines | Set-Content -LiteralPath "$base.log" -Encoding UTF8
         if (-not $Quiet) { Write-Host "Results written to $base.(json|csv|log)" -ForegroundColor Gray }
