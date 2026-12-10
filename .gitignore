@@ -1,0 +1,10 @@
+# Microsoft patch binaries are never committed - build them with Build-OfflinePackage.ps1
+Patches/*
+!Patches/README.md
+*.msu
+*.cab
+*.partial
+
+# Local results
+*.log
+results/
